@@ -86,7 +86,7 @@ jobs:
             bc bison build-essential bzip2 ca-certificates ccache clang \
             cmake cpio curl device-tree-compiler dos2unix file flex \
             g++-multilib gawk gcc-multilib genisoimage gettext git jq \
-            libbpf-dev libclang-dev libdw-dev libelf-dev libncurses-dev libssl-dev lld \
+            dwarves libbpf-dev libclang-dev libdw-dev libelf-dev libncurses-dev libssl-dev lld \
             llvm ninja-build patch perl pkgconf python3 python3-cryptography \
             python3-dev python3-packaging python3-pyelftools python3-setuptools qemu-utils rsync swig \
             unzip wget xz-utils zlib1g-dev zstd
@@ -107,6 +107,9 @@ jobs:
           WRT_CACHE_TARGET="$WRT_TARGET-$WRT_SUBTARGET"
           WRT_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET"
           WRT_WIFI=$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true); WRT_WIFI=${WRT_WIFI:-none}
+          if [[ "$WRT_CONFIG" == "IPQ60XX-WIFI-NO" ]]; then
+            WRT_IP=192.168.2.1
+          fi
 
           {
             echo "WRT_INFO=${WRT_SOURCE%%/*}"
@@ -117,6 +120,7 @@ jobs:
             echo "WRT_SUBTARGET=$WRT_SUBTARGET"
             echo "WRT_TARGET=$WRT_TARGET"
             echo "WRT_WIFI=$WRT_WIFI"
+            echo "WRT_IP=$WRT_IP"
             echo "WRT_KVER=none"
             echo "WRT_LIST=none"
           } >> "$GITHUB_ENV"
@@ -140,6 +144,12 @@ jobs:
               "$PROJECT_MIRRORS_FILE" > "$PROJECT_MIRRORS_FILE.tmp"
             mv -- "$PROJECT_MIRRORS_FILE.tmp" "$PROJECT_MIRRORS_FILE"
           fi
+
+      - name: Prepare AX1800 Pro NOWIFI target
+        if: ${{ inputs.WRT_CONFIG == 'IPQ60XX-WIFI-NO' }}
+        env:
+          WRT_SOURCE_DIR: ${{github.workspace}}/wrt
+        run: python3 "$GITHUB_WORKSPACE/Scripts/Patch-AX1800Pro-Honk.py"
 
       - name: Check Scripts
         run: |
@@ -171,8 +181,23 @@ jobs:
         run: |
           cd ./wrt/
 
+          if [[ "$WRT_CONFIG" == "IPQ60XX-WIFI-NO" ]]; then
+            if ! grep -q '^src-git honk ' feeds.conf.default; then
+              echo 'src-git honk https://github.com/kenzok8/openwrt-honk.git;main' >> feeds.conf.default
+            fi
+            if ! grep -q '^src-git small ' feeds.conf.default; then
+              echo 'src-git small https://github.com/kenzok8/small.git;master' >> feeds.conf.default
+            fi
+          fi
+
           ./scripts/feeds update -a
-          ./scripts/feeds install -a
+          for feed in packages luci routing telephony video pon_drivers pon_userspace; do
+            ./scripts/feeds install -a -p "$feed"
+          done
+          if [[ "$WRT_CONFIG" == "IPQ60XX-WIFI-NO" ]]; then
+            ./scripts/feeds install -p honk honk luci-app-honk
+            ./scripts/feeds install -p small v2ray-geoip v2ray-geosite
+          fi
 
       - name: Custom Packages
         run: |
@@ -219,6 +244,60 @@ jobs:
           mkdir -p $GITHUB_WORKSPACE/build-reports
           make -j$(nproc) BUILD_TIME_LOG="$GITHUB_WORKSPACE/build-reports/parallel.tsv" || \
             make -j1 V=s BUILD_TIME_LOG="$GITHUB_WORKSPACE/build-reports/serial.tsv"
+
+      - name: Verify AX1800 Pro Honk image
+        if: ${{ !inputs.WRT_TEST && inputs.WRT_CONFIG == 'IPQ60XX-WIFI-NO' }}
+        run: |
+          set -euo pipefail
+          cd ./wrt/
+
+          PROFILE_DIR=./bin/targets/qualcommax/ipq60xx
+          MANIFEST=$(find "$PROFILE_DIR" -maxdepth 1 -type f -name '*jdcloud_re-ss-01*.manifest' -print -quit)
+          if [ -z "$MANIFEST" ]; then
+            echo "::error::没有找到 RE-SS-01 manifest"
+            exit 1
+          fi
+          for pkg in honk luci-app-honk kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue kmod-nfnetlink-queue v2ray-geoip v2ray-geosite; do
+            if ! grep -q "^$pkg - " "$MANIFEST"; then
+              echo "::error::RE-SS-01 manifest 缺少 $pkg"
+              exit 1
+            fi
+          done
+          if grep -Eq '^(ipq-wifi-|ath11k-firmware|wpad|hostapd|kmod-ath11k)' "$MANIFEST"; then
+            echo "::error::RE-SS-01 No-WiFi manifest 仍含无线包"
+            grep -E '^(ipq-wifi-|ath11k-firmware|wpad|hostapd|kmod-ath11k)' "$MANIFEST"
+            exit 1
+          fi
+
+          KERNEL_CONFIG=$(find ./build_dir -path '*linux-qualcommax_ipq60xx*/linux-*/.config' -print -quit)
+          if [ -z "$KERNEL_CONFIG" ]; then
+            echo "::error::没有找到 IPQ60xx 最终内核配置"
+            exit 1
+          fi
+          for symbol in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_JIT CONFIG_DEBUG_INFO_BTF CONFIG_CGROUPS CONFIG_CGROUP_BPF CONFIG_NET_SCHED CONFIG_NET_CLS_ACT CONFIG_NET_XGRESS CONFIG_NET_NS; do
+            if ! grep -q "^$symbol=y$" "$KERNEL_CONFIG"; then
+              echo "::error::Honk 内核配置缺少 $symbol"
+              exit 1
+            fi
+          done
+          for symbol in CONFIG_NET_CLS_BPF CONFIG_NET_ACT_BPF CONFIG_NF_TABLES CONFIG_NF_TABLES_INET CONFIG_NFT_CT CONFIG_NFT_QUEUE CONFIG_NETFILTER_NETLINK_QUEUE; do
+            if ! grep -Eq "^$symbol=(y|m)$" "$KERNEL_CONFIG"; then
+              echo "::error::Honk 内核配置缺少 $symbol"
+              exit 1
+            fi
+          done
+
+          FACTORY=$(find "$PROFILE_DIR" -maxdepth 1 -type f -name '*jdcloud_re-ss-01*squashfs-factory.bin' -print -quit)
+          if [ -z "$FACTORY" ]; then
+            echo "::error::没有找到 RE-SS-01 squashfs factory 镜像"
+            exit 1
+          fi
+          ROOTFS_MAGIC=$(dd if="$FACTORY" bs=1 skip=12582912 count=4 2>/dev/null | od -An -tx1 | tr -d '[:space:]')
+          if [ "$ROOTFS_MAGIC" != "68737173" ]; then
+            echo "::error::12 MiB kernel 区校验失败：12 MiB 偏移处不是 squashfs (hsqs)"
+            exit 1
+          fi
+          echo "RE-SS-01 Honk、BTF、No-WiFi 和 12 MiB kernel 区校验通过"
 
       - name: Collect Build Reports
         if: ${{ !inputs.WRT_TEST && always() }}
@@ -289,11 +368,10 @@ jobs:
           tag_name: ${{env.WRT_CONFIG}}-${{env.WRT_INFO}}-${{env.WRT_BRANCH}}-${{env.WRT_DATE}}
           files: ./wrt/upload/*.*
           body: |
-            这是个平台固件包，内含多个设备！
-            请注意选择你需要的设备固件！
-            不要问，刷就完事了！
-
-            全系带开源硬件加速，别问了！
+            本次只构建京东云亚瑟 AX1800 Pro（jdcloud_re-ss-01）No-WiFi 固件。
+            kernel 分区为 12 MiB，LAN 地址为 192.168.2.1，内置 Honk。
+            刷机前需确认设备已使用支持 12 MiB HLOS 的 U-Boot/GPT；6 MiB HLOS 布局不兼容。
+            请使用匹配该设备的 factory 或 sysupgrade 文件。
 
             源码：${{env.WRT_REPO}}
             分支：${{env.WRT_BRANCH}}
