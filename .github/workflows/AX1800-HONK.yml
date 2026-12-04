@@ -1,0 +1,27 @@
+name: AX1800 Pro Honk no-Wi-Fi
+
+on:
+  push:
+    branches:
+      - codex/ax1800pro-honk-btf-nowifi
+  workflow_dispatch:
+
+permissions: write-all
+
+jobs:
+  build:
+    name: Build AX1800 Pro no-Wi-Fi firmware
+    uses: ./.github/workflows/WRT-CORE.yml
+    with:
+      WRT_CONFIG: IPQ60XX-SS01-HONK-WIFI-NO
+      WRT_THEME: vantage
+      WRT_NAME: JDC-AX1800-PRO
+      WRT_SSID: OWRT
+      WRT_WORD: "12345678"
+      WRT_IP: 192.168.2.1
+      WRT_PW: "无"
+      WRT_REPO: https://github.com/VIKINGYFY/immortalwrt.git
+      WRT_BRANCH: owrt
+      WRT_SOURCE: VIKINGYFY
+      WRT_PACKAGE: ""
+      WRT_TEST: false
