@@ -127,6 +127,23 @@ jobs:
         run: |
           git clone --depth=1 --single-branch --branch $WRT_BRANCH $WRT_REPO ./wrt/
 
+          if [[ "$WRT_CONFIG" == "IPQ60XX-SS01-HONK-WIFI-NO" ]]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          path = Path("./wrt/target/linux/qualcommax/image/ipq60xx.mk")
+          text = path.read_text()
+          start = text.index("define Device/jdcloud_re-ss-01\n")
+          end = text.index("TARGET_DEVICES += jdcloud_re-ss-01", start)
+          block = text[start:end]
+          old_size = "\tKERNEL_SIZE := 6144k"
+          if block.count(old_size) != 1:
+              raise SystemExit("Expected exactly one 6 MiB Arthur kernel size in device block")
+          text = text[:start] + block.replace(old_size, "\tKERNEL_SIZE := 12288k", 1) + text[end:]
+          path.write_text(text)
+          print("Arthur kernel partition size set to 12 MiB")
+          PY
+          fi
+
           cd ./wrt/
           WRT_HASH=$(git rev-parse HEAD)
           echo "WRT_HASH=$WRT_HASH" >> $GITHUB_ENV
@@ -388,6 +405,7 @@ jobs:
             提交：${{env.WRT_HASH}}
 
             配置：${{env.WRT_CONFIG}}
+            ${{ inputs.WRT_CONFIG == 'IPQ60XX-SS01-HONK-WIFI-NO' && 'AX1800 Pro 镜像要求 12MiB 内核分区（HLOS12M / 12M 大分区 U-Boot）；标准 6MiB 分区请勿刷。' || '' }}
             平台：${{env.WRT_TARGET}}
 
             登录地址：${{env.WRT_IP}}
