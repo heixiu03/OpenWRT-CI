@@ -84,7 +84,7 @@ jobs:
 
           sudo apt-get install -y --no-install-recommends \
             bc bison build-essential bzip2 ca-certificates ccache clang \
-            cmake cpio curl device-tree-compiler dos2unix file flex \
+            cmake cpio curl device-tree-compiler dos2unix dwarves file flex \
             g++-multilib gawk gcc-multilib genisoimage gettext git jq \
             libbpf-dev libclang-dev libdw-dev libelf-dev libncurses-dev libssl-dev lld \
             llvm ninja-build patch perl pkgconf python3 python3-cryptography \
@@ -171,7 +171,17 @@ jobs:
         run: |
           cd ./wrt/
 
+          if [[ "${WRT_CONFIG^^}" == *"HONK"* ]]; then
+            HONK_FEED_COMMIT="2feceaca37f9f54754a95a574a86220f508854ac"
+            echo "src-git daeuniverse https://github.com/daeuniverse/openwrt-packages.git^${HONK_FEED_COMMIT}" >> feeds.conf.default
+          fi
+
           ./scripts/feeds update -a
+
+          if [[ "${WRT_CONFIG^^}" == *"HONK"* ]]; then
+            git clone --depth=1 --single-branch --branch v0.1.0-beta.7 https://github.com/daeuniverse/honk.git ./feeds/daeuniverse/honk/src
+          fi
+
           ./scripts/feeds install -a
 
       - name: Custom Packages
@@ -195,7 +205,47 @@ jobs:
           $GITHUB_WORKSPACE/Scripts/Settings.sh
           $GITHUB_WORKSPACE/.github/scripts/prepare-build-host.sh
 
-          make defconfig -j$(nproc) && make clean -j$(nproc)
+          make defconfig -j$(nproc)
+
+          if [[ "${WRT_CONFIG^^}" == *"HONK"* ]]; then
+            required=(
+              "CONFIG_TARGET_DEVICE_qualcommax_ipq60xx_DEVICE_jdcloud_re-ss-01=y"
+              "CONFIG_KERNEL_DEBUG_INFO=y"
+              "CONFIG_KERNEL_DEBUG_INFO_BTF=y"
+              "CONFIG_KERNEL_BPF_EVENTS=y"
+              "CONFIG_KERNEL_CGROUPS=y"
+              "CONFIG_KERNEL_CGROUP_BPF=y"
+              "CONFIG_KERNEL_XDP_SOCKETS=y"
+              "CONFIG_BPF_TOOLCHAIN_HOST=y"
+              "CONFIG_PACKAGE_honk=y"
+              "CONFIG_PACKAGE_luci-app-honk=y"
+              "CONFIG_PACKAGE_vmlinux-btf-builtin=y"
+              "CONFIG_PACKAGE_kmod-sched-core=y"
+              "CONFIG_PACKAGE_kmod-sched-bpf=y"
+              "CONFIG_PACKAGE_kmod-veth=y"
+              "CONFIG_PACKAGE_kmod-nft-queue=y"
+              "CONFIG_PACKAGE_kmod-nfnetlink-queue=y"
+              "CONFIG_PACKAGE_kmod-nf-conntrack=y"
+              "CONFIG_PACKAGE_kmod-tun=y"
+              "CONFIG_PACKAGE_kmod-xdp-sockets-diag=y"
+              "CONFIG_PACKAGE_luci-app-turboacc=y"
+              "CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_OFFLOADING=y"
+            )
+            for option in "${required[@]}"; do
+              if ! grep -Fxq "$option" .config; then
+                echo "::error::Required Honk/BTF option missing after defconfig: $option"
+                exit 1
+              fi
+            done
+            for option in CONFIG_PACKAGE_kmod-ath CONFIG_PACKAGE_kmod-ath11k CONFIG_PACKAGE_kmod-ath11k-ahb CONFIG_PACKAGE_kmod-ath11k-pci CONFIG_PACKAGE_ath11k-firmware-ipq6018 CONFIG_PACKAGE_ath11k-firmware-ipq6018-ddwrt CONFIG_PACKAGE_ath11k-firmware-qcn9074 CONFIG_PACKAGE_ath11k-firmware-qcn9074-ddwrt CONFIG_PACKAGE_kmod-shortcut-fe CONFIG_PACKAGE_kmod-fast-classifier CONFIG_PACKAGE_kmod-sfe CONFIG_PACKAGE_kmod-ecm CONFIG_PACKAGE_kmod-ecm-nss CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_SHORTCUT_FE CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_SHORTCUT_FE_CM CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_SHORTCUT_FE_DRV; do
+              if grep -Fxq "${option}=y" .config; then
+                echo "::error::Wi-Fi or unvalidated Shortcut-FE package selected: ${option}"
+                exit 1
+              fi
+            done
+          fi
+
+          make clean -j$(nproc)
 
       - name: Prepare Rust Toolchain
         if: ${{ !inputs.WRT_TEST }}
@@ -203,6 +253,44 @@ jobs:
           cd ./wrt/
 
           $GITHUB_WORKSPACE/.github/scripts/prepare-rust.sh
+
+      - name: Prepare Honk Rust and eBPF Toolchains
+        if: ${{ !inputs.WRT_TEST && contains(inputs.WRT_CONFIG, 'HONK') }}
+        run: |
+          set -euo pipefail
+          cd ./wrt
+
+          HONK_SRC="./feeds/daeuniverse/honk/src"
+          STABLE_TOOLCHAIN=$(sed -nE 's/^channel = "([^"]+)"/\1/p' "$HONK_SRC/rust-toolchain.toml")
+          NIGHTLY_TOOLCHAIN=$(sed -nE 's/^channel = "([^"]+)"/\1/p' "$HONK_SRC/crates/honk-ebpf/rust-toolchain.toml")
+          BPF_LINKER_VERSION=$(sed -n 's/^BPF_LINKER_VERSION=//p' "$HONK_SRC/.github/ci/pins.env" | head -n1)
+          BPF_LINKER_SHA256=$(sed -n 's/^BPF_LINKER_SHA256=//p' "$HONK_SRC/.github/ci/pins.env" | head -n1)
+          test -n "$STABLE_TOOLCHAIN" && test -n "$NIGHTLY_TOOLCHAIN"
+          test -n "$BPF_LINKER_VERSION" && test -n "$BPF_LINKER_SHA256"
+
+          RUSTUP_BIN=$(command -v rustup || true)
+          if [ -z "$RUSTUP_BIN" ]; then
+            for candidate in "$HOME/.cargo/bin/rustup" /usr/bin/rustup; do
+              if [ -x "$candidate" ]; then RUSTUP_BIN=$candidate; break; fi
+            done
+          fi
+          if [ -z "$RUSTUP_BIN" ]; then
+            echo "::error::rustup is missing from the GitHub runner"
+            exit 1
+          fi
+          CARGO_BIN_DIR=$(dirname "$RUSTUP_BIN")
+          export PATH="$CARGO_BIN_DIR:$PATH"
+          echo "$CARGO_BIN_DIR" >> "$GITHUB_PATH"
+
+          rustup toolchain install "$STABLE_TOOLCHAIN" --profile minimal
+          rustup target add --toolchain "$STABLE_TOOLCHAIN" aarch64-unknown-linux-musl
+          rustup toolchain install "$NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src --component llvm-tools
+
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
+            "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          echo "${BPF_LINKER_SHA256}  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
+          zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_BIN_DIR"
+          bpf-linker --version
 
       - name: Download Packages
         if: ${{ !inputs.WRT_TEST }}
