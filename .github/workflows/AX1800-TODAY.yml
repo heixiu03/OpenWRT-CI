@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+# Build only JDCloud Arthur AX1800 Pro for today's Honk firmware run.
+name: AX1800 Pro Honk NOWIFI Today
+
+on:
+  push:
+    branches:
+      - codex/ax1800pro-honk-today
+
+permissions: write-all
+
+jobs:
+  build:
+    name: Build JDCloud Arthur AX1800 Pro (NOWIFI)
+    uses: ./.github/workflows/WRT-CORE.yml
+    with:
+      WRT_CONFIG: IPQ60XX-WIFI-NO
+      WRT_THEME: vantage
+      WRT_NAME: JDC-AX1800-PRO
+      WRT_SSID: OWRT
+      WRT_WORD: "12345678"
+      WRT_IP: 192.168.2.1
+      WRT_PW: "无"
+      WRT_REPO: https://github.com/VIKINGYFY/immortalwrt.git
+      WRT_BRANCH: owrt
+      WRT_SOURCE: VIKINGYFY
+      WRT_PACKAGE: ""
+      WRT_TEST: false
