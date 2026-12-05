@@ -252,14 +252,14 @@ jobs:
           cd ./wrt/
 
           PROFILE_DIR=./bin/targets/qualcommax/ipq60xx
-          MANIFEST=$(find "$PROFILE_DIR" -maxdepth 1 -type f -name '*jdcloud_re-ss-01*.manifest' -print -quit)
+          MANIFEST=$(find "$PROFILE_DIR" -maxdepth 1 -type f -name '*.manifest' -print -quit)
           if [ -z "$MANIFEST" ]; then
-            echo "::error::没有找到 RE-SS-01 manifest"
+            echo "::error::没有找到 IPQ60xx 平台 manifest"
             exit 1
           fi
           for pkg in honk luci-app-honk kmod-sched-core kmod-sched-bpf kmod-veth kmod-nft-queue kmod-nfnetlink-queue v2ray-geoip v2ray-geosite; do
             if ! grep -q "^$pkg - " "$MANIFEST"; then
-              echo "::error::RE-SS-01 manifest 缺少 $pkg"
+              echo "::error::IPQ60xx manifest 缺少 $pkg"
               exit 1
             fi
           done
@@ -287,7 +287,7 @@ jobs:
             fi
           done
 
-          FACTORY=$(find "$PROFILE_DIR" -maxdepth 1 -type f -name '*jdcloud_re-ss-01*squashfs-factory.bin' -print -quit)
+          FACTORY=$(find "$PROFILE_DIR" -maxdepth 1 -type f -name '*jdcloud_re-ss-01*squashfs-factory*.bin' -print -quit)
           if [ -z "$FACTORY" ]; then
             echo "::error::没有找到 RE-SS-01 squashfs factory 镜像"
             exit 1
